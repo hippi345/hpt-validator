@@ -215,7 +215,21 @@ export class JsonValidator extends BaseValidator {
       bind(this.metadataCallback, this);
     }
 
-    return new Promise(async (resolve) => {
+    return new Promise(async (resolve, reject) => {
+      let settled = false;
+      const safeResolve = (value: ValidationResult) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+      const safeReject = (reason: unknown) => {
+        if (!settled) {
+          settled = true;
+          reject(reason);
+        }
+      };
+
       const errors = this.errors;
       const alerts = this.alerts;
       parser.onValue = ({ value, key, stack }) => {
@@ -296,7 +310,7 @@ export class JsonValidator extends BaseValidator {
             options.maxErrors > 0 &&
             errors.length >= options.maxErrors
           ) {
-            resolve({
+            safeResolve({
               valid: false,
               errors: errors,
               alerts: alerts,
@@ -354,7 +368,7 @@ export class JsonValidator extends BaseValidator {
         if (this.metadataCallback && metadata != null) {
           this.metadataCallback(metadata, metadataErrors, []);
         }
-        resolve({
+        safeResolve({
           valid: errors.length === 0,
           errors,
           alerts,
@@ -365,14 +379,16 @@ export class JsonValidator extends BaseValidator {
         parser.onEnd = () => null;
         parser.onError = () => null;
         parser.end();
-        resolve({
+        safeResolve({
           valid: false,
           errors: [new InvalidJsonError(e)],
           alerts,
         });
       };
 
-      parseJson(input, parser);
+      parseJson(input, parser).catch((reason: Error) => {
+        safeReject(reason);
+      });
     });
   }
 }
@@ -382,37 +398,57 @@ export async function parseJson(
   parser: JSONParser
 ): Promise<void> {
   if (jsonInput instanceof File) {
-    const stream = jsonInput.stream();
+    const stream: ReadableStream<Uint8Array> = jsonInput.stream();
     const reader = stream.getReader();
     const textDecoder = new TextDecoder("utf-8");
 
-    function readChunk() {
-      return reader.read().then(({ done, value }) => {
-        if (done) {
-          parser.end();
-          return;
-        }
-
-        parser.write(textDecoder.decode(value));
-        readChunk();
-      });
+    let result = await reader.read();
+    while (!result.done) {
+      parser.write(textDecoder.decode(result.value));
+      result = await reader.read();
     }
 
-    readChunk();
+    if (!parser.isEnded) {
+      parser.end();
+    }
   } else {
-    let firstChunk = true;
-    const jsonStream = jsonInput as NodeJS.ReadableStream;
-    jsonStream.on("end", () => parser.end());
-    jsonStream.on("error", (e) => {
-      throw e;
-    });
-    jsonStream.on("data", (data: string) => {
-      // strip utf-8 BOM: see https://en.wikipedia.org/wiki/Byte_order_mark#UTF-8
-      if (firstChunk) {
-        data = removeBOM(data);
-        firstChunk = false;
-      }
-      parser.write(data);
+    return new Promise((resolve, reject) => {
+      let firstChunk = true;
+      const jsonStream = jsonInput as NodeJS.ReadableStream;
+
+      const detach = () => {
+        jsonStream.off("end", onEnd);
+        jsonStream.off("error", onError);
+        jsonStream.off("data", onData);
+      };
+
+      const onEnd = () => {
+        detach();
+        if (!parser.isEnded) {
+          parser.end();
+        }
+        resolve();
+      };
+
+      const onError = (e: Error) => {
+        detach();
+        reject(e);
+      };
+
+      const onData = (data: string | Buffer | any) => {
+        // strip utf-8 BOM: see https://en.wikipedia.org/wiki/Byte_order_mark#UTF-8
+        if (firstChunk) {
+          if (Buffer.isBuffer(data) || typeof data == "string") {
+            data = removeBOM(data);
+            firstChunk = false;
+          }
+        }
+        parser.write(data);
+      };
+
+      jsonStream.on("end", onEnd);
+      jsonStream.on("error", onError);
+      jsonStream.on("data", onData);
     });
   }
 }

@@ -9,6 +9,7 @@ import {
 } from "../../src/alerts/index.js";
 import { JsonValidator } from "../../src/validators/JsonValidator.js";
 import { createFixtureStream } from "../testhelpers/createFixtureStream.js";
+import { Readable } from "node:stream";
 
 describe("JsonValidator", () => {
   describe("constructor", () => {
@@ -23,6 +24,19 @@ describe("JsonValidator", () => {
       expect(() => {
         new JsonValidator("x.y.z");
       }).toThrow("Could not load JSON schema with version: x.y.z");
+    });
+  });
+
+  describe("input stream read errors", () => {
+    it("rejects validate() when the input stream fails during read (issue #100)", async () => {
+      const input = new Readable({
+        read() {
+          this.destroy(new Error("transfer cut"));
+        },
+      });
+      await expect(
+        new JsonValidator("3.0.0").validate(input, { maxErrors: 5 })
+      ).rejects.toThrow("transfer cut");
     });
   });
 
