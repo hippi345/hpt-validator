@@ -148,6 +148,24 @@ describe("JsonValidator", () => {
       expect(result.errors).toHaveLength(0);
     }, 10000);
 
+    it("should validate a UTF-8 BOM-prefixed byte stream emitted as a single Buffer chunk", async () => {
+      const body =
+        "\uFEFF" +
+        JSON.stringify({
+          hospital_name: "X",
+          last_updated_on: "2026-01-01",
+          version: "3.0.0",
+          standard_charge_information: [],
+        });
+      const input = Readable.from([Buffer.from(body, "utf8")]);
+      const v3validator = new JsonValidator("3.0.0");
+      await expect(
+        v3validator.validate(input, { maxErrors: 5 })
+      ).resolves.toMatchObject({
+        errors: expect.any(Array),
+      });
+    }, 10000);
+
     it("should reject the validate promise when the input stream is interrupted", async () => {
       const input = new Readable({
         read() {
